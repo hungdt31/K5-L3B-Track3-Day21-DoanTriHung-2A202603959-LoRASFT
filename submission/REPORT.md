@@ -1,38 +1,39 @@
 # LAB 21 · Báo cáo (1 trang)
 
-Nhóm: Đoàn Trí Hùng (cá nhân) · Máy: Colab T4 · Adapter: live do cá nhân train (`adapters/n21-lora`)
-Đường: LogiX · Model: `Qwen/Qwen3-0.6B`
+Nhóm: Đoàn Trí Hùng (cá nhân) · Máy: Colab T4 · Adapter: live do cá nhân train (`adapters/free-lora`)
+Đường: tự do (dữ liệu và benchmark `examples/free/orders.jsonl` → `data/custom/{train,dev}.jsonl`, scorer `json`; chi tiết trong `submission/DATA_CARD.md`) · Model: `Qwen/Qwen3-0.6B`
 Repo: `K5-L3B-Track3-Day21-DoanTriHung-2A202603959-LoRASFT` · Thành viên và đóng góp: xem `TEAM.md`
-Link adapter / GGUF: *(Cần bổ sung link Google Drive / Hugging Face sau khi upload `adapters/n21-lora` và `out/n21-*.gguf`)* · Công cụ AI đã dùng: Antigravity (hỗ trợ hướng dẫn chạy Colab, chẩn đoán lỗi OOM/CPU trên T4 và tổng hợp báo cáo từ `results/`)
+Link adapter / GGUF: *(Cần bổ sung link Google Drive / Hugging Face sau khi upload `adapters/free-lora` và `out/custom-*.gguf`)* · Công cụ AI đã dùng: Antigravity (hỗ trợ hướng dẫn chạy Colab, chẩn đoán lỗi OOM/CPU trên T4 và tổng hợp báo cáo từ `results/`)
 
 ## 1 · Mask audit
-Ở chế độ `decision` trên mẫu `A-0002` (decision 3/4), chỉ có `37 / 1194` token (~3.1%) nằm trong `<tool_call>…</tool_call><|im_end|>` cuối cùng mang loss; toàn bộ system prompt, định nghĩa tool, câu hỏi người dùng, các lượt trước và mọi `<tool_response>` đều bị mask (`Tool result supervised = False`, `prompt_alignment_ok = True`). Tool result phải bị loại khỏi loss vì đó là phản hồi từ thế giới/SQLite chứ không phải đầu ra của model; nếu dùng `everything` (`1194 / 1194` token), model sẽ bị tính loss trên cả observation và tự bịa kết quả tool.
+Trên đường tự do (`results/free_check.json`, `mask = last`, `210` dòng train), chỉ phần đầu ra JSON của assistant + `<|im_end|>` mang loss (trung bình `30.84%` tổng số token; ví dụ `ord-0000` chỉ tính loss trên `{"san_pham": "giày chạy", "so_luong": 4, "tinh": "Hải Phòng", "giao_nhanh": false}<|im_end|>`), còn system prompt và tin nhắn người dùng hoàn toàn bị loại khỏi loss. Trước đó ở bản audit trên LogiX (`submission/mask_audit.md`, `A-0002`, `37/1194` token = `3.1%`), cũng đã xác nhận mọi `<tool_response>` bị loại khỏi loss để tránh dạy model tự bịa observation và giữ `prompt_alignment_ok = True`.
 
 ## 2 · Train
-Config: `r=16`, `α=32`, `target_modules=all-linear`, `lr=2e-4`, `epochs=1.0`, contract `tool` · rows: `1040` dòng quyết định (từ 360 trajectory train contract `tool`, sau phễu lọc `1058 → 782` qua verdict checker `→ 727` sau khử trùng, tách theo `task_id` nên 0 dev task vào train) · thời gian: chạy live 1 epoch trên Colab T4 (không lưu log số phút riêng).
-Loss giảm trên tập train chỉ cho thấy model học khớp chuỗi token trên dữ liệu đã lọc chứ chưa đảm bảo model tuân thủ 5 luật vận hành và tạo ra state SQLite cuối đúng trên task held-out, nên không dùng loss để kết luận mà chấm trực tiếp bằng `pass^k` ở bước 3.
+Config: `r=16`, `α=32`, `target_modules=all-linear`, `lr=2e-4`, `epochs=1.0`, `mask=last` · rows: `210` (`data/custom/train.jsonl`, tách theo `group` với `30` item `data/custom/dev.jsonl`, overlap `exact/near/same_group = 0/0/0`) · thời gian: chạy live 1 epoch trên Colab T4 (không lưu log số phút riêng).
+Loss giảm trên tập train chỉ cho thấy model khớp chuỗi JSON trên 210 mẫu huấn luyện chứ không chứng minh khả năng tổng quát sang các tổ hợp `group` held-out hay tác động lên tác vụ không train, nên chỉ kết luận bằng phép đo `pass^k` và regression ở bước 3.
 
-## 3 · Base vs adapted trên cùng dev task / benchmark item IDs (k = 3, 20 task/contract, tất cả `live`)
+## 3 · Base vs adapted trên cùng dev task / benchmark item IDs (k = 3, 30 item dev, tất cả `live`)
 
 | | prompt | pass^k | tokens / solved |
 |---|---|---|---|
-| base (prompt tốt nhất) | few | 0.35 | 10407 |
-| adapted | zero | 0.90 | 3111 |
-| regression: contract còn lại (sql) | base → adapted (few) | 0.15 → 0.35 | 1894 → 1335 |
+| base (prompt tốt nhất) | few (4-shot) | 0.87 | 432 |
+| adapted | zero | 0.93 | 129 |
+| regression: LogiX SQL | base → adapted (few) | 0.13 → 0.00 | 2216 → — |
 
-Kết luận: Fine-tune LoRA thắng vượt trội baseline prompt tốt nhất của base (`few-shot`: `pass^k = 0.35`, cao hơn `zero-shot`: `0.15`) trên contract `tool`, nâng `pass^k` lên `0.90` (`+0.55`, `pass^1 = 0.97`, chỉ hỏng 2/60 lượt) đồng thời giảm ~3.3 lần chi phí token cho mỗi lượt giải được (`10407 → 3111`, prompt rút từ `1917` xuống `1035` token/call). Trên contract không được train (`sql`), adapter không gây regression mà tăng `pass^k` từ `0.15 → 0.35` (`delta = +0.20`) chủ yếu do sửa triệt để lỗi định dạng khối ```` ```sql ```` (`format` tăng từ `0.63 → 1.00`).
+Kết luận: Trên benchmark trích xuất đơn hàng tiếng Việt (`30` item held-out), fine-tune LoRA thắng baseline prompt mạnh nhất của base (`few-shot`: `pass^k = 0.87`, mạnh hơn rất nhiều so với `zero-shot`: `0.03`), đạt `pass^k = 0.93` (`+0.07`, `pass^1 = 0.93`) đồng thời giảm hơn **3.3 lần** chi phí token trên mỗi lượt giải được (`432 → 129`, prompt rút từ `347` xuống `83` token/call). Đổi lại, regression check trên **LogiX SQL** (`60` task) phơi bày hiện tượng quên định dạng nghiêm trọng: `pass^k` tụt từ `0.13 → 0.00` (`delta = -0.13`, `format` rơi từ `0.69 → 0.00` với `180/180` lượt lỗi `sai format: cần đúng một khối ```sql````) vì adapter bị overfit sang thói quen xuất văn bản trần ngắn gọn không bọc markdown code fence.
 
 ## 4 · Export
-| file | MB | pass^k (20 task chung) | pass^k (30 task) |
+| file | MB | pass^k | pass^1 |
 |---|---|---|---|
-| trước export (HF) | — | 0.90 | — |
-| `n21-f16.gguf` | 1198.2 | 1.00 | 1.00 |
-| `n21-Q8_0.gguf` | 639.4 | 1.00 | 0.97 |
+| trước export (HF) | — | 0.93 | 0.93 |
+| `custom-f16.gguf` | 1198.2 | 0.93 | 0.94 |
+| `custom-Q8_0.gguf` | 639.4 | 0.93 | 0.96 |
+| `custom-Q4_K_M.gguf` | 396.7 | 0.93 | 0.96 |
 
-Export sang GGUF `f16` và lượng tử hoá `Q8_0` (giảm gần một nửa dung lượng còn `639.4 MB`) không làm mất điểm hay hỏng format gọi tool (`format = 1.00` trên cả hai file; ở 30 task, `Q8_0` chỉ hỏng 1/90 lượt). File GGUF đã mang đầy đủ chat template (`template_in_gguf = true`, `4168` ký tự) và hoạt động ổn định với `llama-server --jinja`; mức `0.90 → 1.00` trên 20 task chung nằm trong dao động sampling (`temperature = 0.7`, bản HF chỉ trượt 2/60 lượt).
+Export sang GGUF `f16` và lượng tử hoá xuống `Q8_0` (`639.4 MB`) và `Q4_K_M` (`396.7 MB`, nhẹ hơn 3 lần so với `f16`) không làm mất điểm — `pass^k` giữ nguyên `0.93` trên cả 3 file (`same_task_ids = true`), `pass^1` dao động nhẹ `0.94–0.96` trong phạm vi sampling. Chat template được nhúng đầy đủ trong GGUF (`template_in_gguf = true`) và chạy đúng qua `llama-server --jinja`.
 
 ## 5 · Điều tôi chưa chắc
-- Phép đo bước 3 dùng `--limit 20` dev tasks/contract (`60` lượt/run) thay vì toàn bộ 60 dev tasks do giới hạn thời gian và VRAM `fp32` trên Colab T4 (`--batch 8`).
-- Bước 4 chạy `n21-f16.gguf` và `n21-Q8_0.gguf` với `--limit 30` (khi ghép `results/export.json` đã đối chiếu trên đúng 20 task IDs chung `A-0019..A-0087` để đảm bảo `same_task_ids = true`, đồng thời giữ số liệu đủ 30 task), và chưa chạy bản `n21-Q4_K_M.gguf` vì `llama-server` mặc định chạy CPU trên Colab tốn >30 phút/file.
-- Kết quả chỉ dựa trên 1 lần train (1 seed, 1 cấu hình LoRA cố định) và `k = 3` ở `temperature = 0.7`, nên vẫn có dao động ngẫu nhiên giữa các lần chạy.
-- `results/mask_audit.json` ghi lại lần chạy thứ hai ở mode `everything` (theo đúng thứ tự 2 lệnh trong notebook Colab), trong khi `submission/mask_audit.md` lưu kết quả của mode `decision`.
+- Dữ liệu `examples/free/orders.jsonl` là dữ liệu synthetic sinh từ 6 template cố định với quy mô nhỏ (`210` train / `30` dev), chưa bao quát hết độ nhiễu của tin nhắn đặt hàng thực tế (lỗi chính tả, nhiều mặt hàng trong một câu, thiếu thông tin).
+- Lỗi regression nặng trên LogiX SQL (`0.13 → 0.00`) cho thấy fine-tune đơn tác vụ với 210 mẫu JSON trần làm hỏng mạnh thói quen dùng markdown fence ở tác vụ khác; chưa thử pha thêm dữ liệu đa tác vụ/replay để khắc phục.
+- Phép đo mới thực hiện với 1 seed, 1 cấu hình LoRA cố định và `k = 3` ở `temperature = 0.7`, chưa chạy sweep siêu tham số.
+- Thư mục `results/` còn lưu lại một số file JSON từ lượt chạy thử đường LogiX trước đó (`base-tool-*`, `adapted-tool-zero.json`, `export-n21-*`); toàn bộ kết quả nộp chính thức (`compare.json`, `summary.md`, `free_check.json`, `export.json`) đều thuộc đường tự do.
